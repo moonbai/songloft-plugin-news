@@ -334,10 +334,78 @@ input:checked + .slider:before { transform: translateX(18px); }
   font-family: 'Courier New', 'Consolas', monospace;
 }
 
+/* ================= 手机端适配 ================= */
+
+/* 平板 / 大屏手机 */
+@media (max-width: 900px) {
+  .app { padding: 12px; }
+  .news-list { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+}
+
+/* 手机竖屏 */
 @media (max-width: 768px) {
-  .player-panel { padding: 8px 12px; flex-wrap: wrap; }
-  .player-info { order: 1; width: 100%; }
-  .player-cover { order: 0; }
-  .player-controls { order: 2; width: 100%; justify-content: center; }
-  .player-extra { order: 3; }
+  /* 页面容器 */
+  body { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  .app { padding: 8px; padding-bottom: 96px; } /* 底部留出播放器空间 */
+  .header { padding: 14px 12px; border-radius: 10px; margin-bottom: 10px; }
+  .header h1 { font-size: 20px; margin-bottom: 10px; }
+  .panel { padding: 12px; border-radius: 10px; }
+
+  /* 顶部标签：横向滚动，避免挤压换行 */
+  .tabs {
+    flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch;
+    gap: 6px; padding-bottom: 4px; scrollbar-width: none;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { flex: 0 0 auto; padding: 9px 14px; font-size: 14px; white-space: nowrap; min-height: 40px; }
+
+  /* 工具栏：控件等宽堆叠、加大触控目标 */
+  .toolbar { gap: 8px; margin-bottom: 12px; }
+  .toolbar h2 { font-size: 17px; width: 100%; margin-right: 0; }
+  .toolbar input, .toolbar select, .toolbar button { min-height: 40px; font-size: 16px; padding: 8px 10px; }
+  .toolbar input[type="text"] { flex: 1 1 100%; width: 100%; }
+  .toolbar select { flex: 1 1 45%; min-width: 0; }
+  .toolbar button { flex: 0 0 auto; }
+  .play-mode-toolbar, .import-toolbar { width: 100%; margin-left: 0; flex-wrap: wrap; }
+  .play-mode-toolbar select, .import-toolbar select { flex: 1 1 60%; min-width: 0; }
+
+  /* 新闻列表：单列，充分利用宽度 */
+  .news-list { grid-template-columns: 1fr; gap: 10px; }
+  .news-item { padding: 12px; }
+  .news-title { font-size: 15px; }
+  .news-summary { -webkit-line-clamp: 3; }
+  .news-item .play-btn { padding: 8px 14px; min-height: 38px; font-size: 13px; }
+
+  /* 分类标签 */
+  .category-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 6px; }
+  .category-tab { flex: 0 0 auto; padding: 8px 14px; font-size: 14px; }
+
+  /* 设置卡片：窄屏改为上下排列，滑块占满宽度 */
+  .settings-card { padding: 14px; }
+  .settings-row { flex-wrap: wrap; gap: 8px; padding: 12px 0; }
+  .settings-row label { flex: 1 1 60%; font-size: 14px; }
+  .settings-row input[type="range"] { flex: 1 1 100%; max-width: none; }
+  .settings-row select { flex: 1 1 100%; max-width: none; }
+  .settings-row .btn { flex: 1 1 45%; min-height: 40px; }
+
+  /* 弹窗：贴近屏幕，增大可滚动区域 */
+  .modal-content { width: 94%; max-height: 86vh; padding: 18px 16px; border-radius: 12px; }
+
+  /* 底部播放器：两行布局，加大按钮 */
+  .player-panel { padding: 8px 12px; flex-wrap: wrap; gap: 8px 12px; }
+  .player-info { order: 1; width: calc(100% - 68px); }
+  .player-cover { order: 0; width: 52px; height: 52px; }
+  .player-controls { order: 2; width: 100%; justify-content: space-around; gap: 4px; }
+  .player-btn { width: 40px; height: 40px; }
+  .player-btn-main { width: 48px; height: 48px; }
+  .player-volume-popup { right: 12px; bottom: 132px; }
+}
+
+/* 小屏手机 */
+@media (max-width: 380px) {
+  .app { padding: 6px; }
+  .header h1 { font-size: 18px; }
+  .tab { padding: 9px 12px; font-size: 13px; }
+  .news-item .play-btn { padding: 8px 10px; font-size: 12px; }
+  .player-extra { display: none; } /* 极窄屏隐藏倍速选择，保留核心控制 */
 }

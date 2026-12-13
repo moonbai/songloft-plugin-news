@@ -71,6 +71,8 @@ function setupRouter(): void {
   router.post('/api/player/register-song', playerHandlers.registerSong);
   router.post('/api/player/register-batch', playerHandlers.registerBatch);
   router.get('/api/player/tts-stream', playerHandlers.ttsStream);
+  // 预生成真实音频 URL（落盘 + getFileUrl），供宿主原生播放器/音箱/前端直接播放
+  router.post('/api/player/tts-prepare', playerHandlers.ttsPrepare);
 
   // 旧版 TTS 音频接口已废弃，仅保留路由兼容历史前端；在线朗读统一走 /api/player/tts-stream。
   router.get('/api/player/tts-audio', async () =>

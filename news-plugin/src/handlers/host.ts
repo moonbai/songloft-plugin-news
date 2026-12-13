@@ -18,7 +18,7 @@ import {
 } from '@songloft/plugin-sdk';
 import type { SearchResultItem } from '@songloft/plugin-sdk';
 import { platformModules } from '../newsSdk/facade';
-import { buildReadableText, estimateDuration } from '../player';
+import { buildReadableText, estimateDuration, ensureTtsAudioUrl } from '../player';
 import type { NewsItem } from '../types';
 
 // 只在这些源里搜可播放内容（全部为文字源，通过 Edge TTS 朗读）
@@ -131,13 +131,19 @@ export const hostMusicUrlHandler = createMusicUrlHandler({
       return { url: sd.audioUrl };
     }
 
-    // TTS 新闻：返回插件内的 TTS 音频流 URL
-    // 宿主会通过这个 URL 获取音频流，插件实时用在线 TTS 生成（Edge 优先，百度兜底）
+    // TTS 新闻：合成音频并落盘，返回真实 audio/mpeg 文件 URL（带 access_token）。
+    // 相比旧的 base64 流接口，这个 URL 可被宿主原生播放器 / 蓝牙音箱 / DLNA 直接拉流。
+    // 落盘失败时兜底回 tts-stream 的 302 接口（仍返回真实流），再退回 base64。
     if (sd.isTts && sd.ttsText) {
-      const ttsParam = encodeURIComponent(sd.ttsText);
-      const titleParam = encodeURIComponent(sd.title || '');
-      // 返回相对路径，宿主会自动拼接插件的基础 URL
-      return { url: `/api/player/tts-stream?text=${ttsParam}&title=${titleParam}` };
+      try {
+        const { url } = await ensureTtsAudioUrl(sd.ttsText);
+        songloft.log.info('hostMusicUrl: TTS audio url ready');
+        return { url };
+      } catch (e) {
+        songloft.log.warn('hostMusicUrl: direct audio url failed, use tts-stream endpoint: ' + (e as Error).message);
+        const ttsParam = encodeURIComponent(sd.ttsText);
+        return { url: `/api/player/tts-stream?text=${ttsParam}` };
+      }
     }
 
     // 没有音频也不是TTS的，返回错误

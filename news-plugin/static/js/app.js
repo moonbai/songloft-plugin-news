@@ -1,10 +1,30 @@
 // Edge TTS 客户端 - 通过后端接口获取 TTS 音频
-// 后端调用在线 TTS 服务生成 MP3，base64 编码后返回 string body
-// 前端解码 base64 为 Blob URL 播放（宿主 HTTPResponse.body 只接受 string）
+// 优先走 tts-prepare：后端合成 MP3 落盘并返回带 token 的真实音频 URL（audio/mpeg），
+// 内置页与宿主原生播放器/音箱均可直接播放；失败时回退到 base64 模式（旧逻辑）。
 class EdgeTTSClient {
   async synthesize(text, config) {
+    const body = { text };
+    if (config && config.voice) body.voice = config.voice;
+    if (config && config.useEdge === false) body.useEdge = '0';
+    if (config && config.rate != null) body.rate = config.rate;
+    if (config && config.pitch != null) body.pitch = config.pitch;
+    if (config && config.volume != null) body.volume = config.volume;
+
+    // 首选：落盘生成真实音频 URL（含 token，支持 Range / 系统音频输出 / 音箱拉流）
+    try {
+      const result = await api('/player/tts-prepare', { method: 'POST', body: JSON.stringify(body) });
+      if (result && result.code === 0 && result.data && result.data.url) {
+        return result.data.url;
+      }
+      console.warn('[TTS] tts-prepare 未返回 URL，回退 base64:', result && result.msg);
+    } catch (e) {
+      console.warn('[TTS] tts-prepare 失败，回退 base64:', e && e.message);
+    }
+
+    // 兼容兜底：tts-stream 显式 base64 模式，前端解码为 Blob URL
     const params = new URLSearchParams();
     params.set('text', text);
+    params.set('format', 'base64');
     if (config && config.voice) params.set('voice', config.voice);
     if (config && config.useEdge === false) params.set('useEdge', '0');
     if (config && config.rate != null) params.set('rate', String(config.rate));

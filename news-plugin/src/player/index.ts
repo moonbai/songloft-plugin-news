@@ -7,3 +7,4 @@ export type { PlaylistItem, TtsConfig } from './storage';
 export { buildTtsScript, estimateSpeechDuration } from './tts';
 export type { TtsSegment } from './tts';
 export { cleanPlainText, buildReadableText, estimateDuration, TTS_TEXT_LIMIT } from './text';
+export { ensureTtsAudioUrl, ttsAudioId } from './audioFile';

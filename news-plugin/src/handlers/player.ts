@@ -10,6 +10,8 @@ import {
   buildReadableText, estimateDuration,
 } from '../player';
 import { synthesizeWithCache } from '../player/edgeTts';
+import { ensureTtsAudioUrl } from '../player/audioFile';
+import type { EdgeTtsConfig } from '../player/edgeTts';
 import type { PlaylistItem, TtsConfig } from '../player';
 import type { NewsItem } from '../types';
 
@@ -440,18 +442,57 @@ export function createPlayerHandlers() {
     },
 
     /**
-     * TTS 音频流接口 - 供内置页面与宿主原生播放器调用
-     * Edge 优先、失败回落百度，实时生成 MP3；base64 编码后作为 string 返回
-     * （宿主 HTTPResponse.body 只接受 string），前端解码为 Blob 播放。
+     * 组装 TTS 配置：显式查询参数 > 持久化配置。
+     * 供 ttsStream / ttsPrepare 共用，保证 URL 与 base64 两种模式音色一致。
+     */
+    async _ttsConfig(query: Record<string, string>): Promise<EdgeTtsConfig> {
+      const persisted = await getTtsConfig();
+      const queryForceBaidu = query.forceBaidu === '1' || query.forceBaidu === 'true';
+      const edgeAllowed = query.useEdge !== '0' && persisted.useEdgeTts !== false;
+      return {
+        voice: String(query.voice || persisted.voice || 'zh-CN-XiaoxiaoNeural'),
+        rate: query.rate ? Number(query.rate) : (persisted.rate ?? 1.0),
+        pitch: query.pitch ? Number(query.pitch) : (persisted.pitch ?? 1.0),
+        volume: query.volume ? Number(query.volume) : (persisted.volume ?? 1.0),
+        forceBaidu: queryForceBaidu || !edgeAllowed,
+      };
+    },
+
+    /**
+     * 预生成 TTS 音频并返回可直接播放的 URL（落盘 + getFileUrl）。
+     * 供宿主原生播放器 / 蓝牙音箱 / DLNA 投屏使用：拿到的是真实 audio/mpeg 文件 URL，
+     * 支持 Range 请求与系统音频输出，而非需要前端解码的 base64 文本。
+     * body: { text, voice?, rate?, pitch?, volume?, useEdge?, forceBaidu? }
+     * resp: { code:0, data:{ id, url, format:'audio/mpeg' } }
+     */
+    async ttsPrepare(req: HTTPRequest) {
+      try {
+        if (!req.body) return badRequestResponse('No body');
+        const parsed = parseJsonBody(req.body) as Record<string, unknown>;
+        const text = String(parsed.text || '').trim();
+        if (!text) return badRequestResponse('text is required');
+        if (text.length > 5000) return badRequestResponse('text too long (max 5000 chars)');
+
+        const config = await this._ttsConfig(parsed as Record<string, string>);
+        const { id, url } = await ensureTtsAudioUrl(text, config);
+        return successResponse({ id, url, format: 'audio/mpeg' });
+      } catch (e) {
+        songloft.log.error('ttsPrepare error: ' + (e as Error).message);
+        return errorResponse('TTS prepare failed: ' + (e as Error).message);
+      }
+    },
+
+    /**
+     * TTS 音频接口。
+     * - format=url（默认）：落盘生成真实音频文件，返回 302 跳转到带 token 的可播放 URL。
+     *   宿主原生播放器 / 音箱请求此端点即可直接拉流播放。
+     * - format=base64：旧模式，返回 base64 文本供内置页前端解码（兼容）。
+     * Edge 优先、失败回落百度。
      */
     async ttsStream(req: HTTPRequest) {
       try {
         const query = parseQuery(req.query);
         const text = String(query.text || '').trim();
-        const voice = String(query.voice || 'zh-CN-XiaoxiaoNeural');
-        const rate = query.rate ? Number(query.rate) : 1.0;
-        const pitch = query.pitch ? Number(query.pitch) : 1.0;
-        const volume = query.volume ? Number(query.volume) : 1.0;
 
         if (!text) {
           return {
@@ -469,34 +510,39 @@ export function createPlayerHandlers() {
           };
         }
 
-        // 持久化配置里的 useEdgeTts 决定是否允许 Edge；显式 forceBaidu 优先。
-        // 前端未带 useEdge=0 时读取本地配置，保持"Edge 优先、百度兜底"默认行为。
-        const persisted = await getTtsConfig();
-        const queryForceBaidu = query.forceBaidu === '1' || query.forceBaidu === 'true';
-        const edgeAllowed = query.useEdge !== '0' && persisted.useEdgeTts !== false;
-        const forceBaidu = queryForceBaidu || !edgeAllowed;
+        const config = await this._ttsConfig(query);
+        songloft.log.info('ttsStream: generating audio for text length=' + text.length);
 
-        songloft.log.info('ttsStream: generating audio for text length=' + text.length + ' edge=' + edgeAllowed);
+        // 默认 URL 模式：落盘后用 302 跳转到真实音频文件 URL（音箱/原生播放器友好）
+        if (query.format !== 'base64') {
+          try {
+            const { url } = await ensureTtsAudioUrl(text, config);
+            return {
+              statusCode: 302,
+              headers: {
+                'Location': url,
+                'Cache-Control': 'public, max-age=86400',
+                'X-Audio-Format': 'audio/mpeg',
+              },
+              body: '',
+            };
+          } catch (e) {
+            songloft.log.warn('ttsStream: URL mode failed, falling back to base64: ' + (e as Error).message);
+            // 落盘失败时兜底到 base64，保证内置页仍可播放
+          }
+        }
 
-        const audioBuffer = await synthesizeWithCache(text, { voice, rate, pitch, volume, forceBaidu });
-
+        // base64 兼容模式
+        const audioBuffer = await synthesizeWithCache(text, config);
         songloft.log.info('ttsStream: audio generated, size=' + audioBuffer.length);
-
-        // base64 编码（宿主 body 只接受 string）
         const base64Audio = uint8ToBase64(audioBuffer);
-
         const headers: Record<string, string> = {
           'Content-Type': 'text/plain; charset=utf-8',
           'X-Audio-Base64': '1',
           'X-Audio-Size': String(audioBuffer.length),
           'Cache-Control': 'public, max-age=86400',
         };
-
-        return {
-          statusCode: 200,
-          headers,
-          body: base64Audio,
-        };
+        return { statusCode: 200, headers, body: base64Audio };
       } catch (e) {
         songloft.log.error('ttsStream error: ' + (e as Error).message);
         return {

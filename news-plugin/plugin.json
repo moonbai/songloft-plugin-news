@@ -9,7 +9,8 @@
     "jsenv",
     "songs.write",
     "playlists.read",
-    "playlists.write"
+    "playlists.write",
+    "fs"
   ],
   "publicPaths": [
     "/api"
