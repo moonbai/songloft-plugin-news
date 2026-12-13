@@ -1068,23 +1068,41 @@ async function showNewsDetail(source, id) {
   const link = document.getElementById('detailLink');
   link.href = news.url || '#';
   document.getElementById('detailModal').classList.add('active');
+  // 压入历史状态：宿主返回键触发 popstate 关闭弹窗，避免直接退出插件页
+  try { history.pushState({ newsDetail: true }, ''); } catch (e) { /* 忽略 */ }
 }
 
-// Tab 切换
+// Tab 状态持久化：宿主 WebView 从新闻页返回时会重新加载插件页，
+// 若不保存状态就会回到默认热榜 tab。用 sessionStorage 记住上次 tab。
+function saveCurrentTab(tab) {
+  currentTab = tab;
+  try { sessionStorage.setItem('news_current_tab', tab); } catch (e) { /* 隐私模式忽略 */ }
+}
+function restoreCurrentTab() {
+  try {
+    const saved = sessionStorage.getItem('news_current_tab');
+    if (saved && document.getElementById('panel-' + saved)) return saved;
+  } catch (e) { /* 忽略 */ }
+  return 'hotboard';
+}
+function activateTab(tab, skipLoad) {
+  const tabBtn = document.querySelector(`.tab[data-tab="${tab}"]`);
+  if (!tabBtn) return;
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  tabBtn.classList.add('active');
+  saveCurrentTab(tab);
+  const panel = document.getElementById('panel-' + tab);
+  if (panel) panel.classList.add('active');
+  if (skipLoad) return;
+  if (tab === 'hotboard') loadHotboard();
+  if (tab === 'news') loadNewsPanel();
+  if (tab === 'player') loadPlayableNews();
+  if (tab === 'playlist') loadPlaylist();
+}
+
 document.querySelectorAll('.tab').forEach(tab => {
-  tab.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
-    tab.classList.add('active');
-    currentTab = tab.dataset.tab;
-    const panel = document.getElementById('panel-' + currentTab);
-    if (panel) panel.classList.add('active');
-    
-    if (currentTab === 'hotboard') loadHotboard();
-    if (currentTab === 'news') loadNewsPanel();
-    if (currentTab === 'player') loadPlayableNews();
-    if (currentTab === 'playlist') loadPlaylist();
-  });
+  tab.addEventListener('click', () => activateTab(tab.dataset.tab));
 });
 
 // 关闭模态框
@@ -1834,7 +1852,20 @@ function init() {
   } catch (e) {
     console.error('[init] initSettingsUI failed:', e);
   }
-  loadHotboard().catch(e => console.error('[init] loadHotboard failed:', e));
+  // 恢复上次停留的 tab（从新闻页返回时不至于回到首页）
+  const initialTab = restoreCurrentTab();
+  activateTab(initialTab);
+  // 浏览器/宿主返回键：若详情弹窗打开则关闭它，而不是让 WebView 回退
+  try {
+    history.replaceState({ newsPlugin: true }, '');
+    window.addEventListener('popstate', () => {
+      const modal = document.getElementById('detailModal');
+      if (modal && modal.classList.contains('active')) {
+        modal.classList.remove('active');
+        history.pushState({ newsPlugin: true }, '');
+      }
+    });
+  } catch (e) { /* 某些 WebView 不支持 history API，忽略 */ }
 }
 
 if (document.readyState === 'loading') {

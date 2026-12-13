@@ -2,16 +2,54 @@ import httpFetch from '../request';
 import type { NewsItem, CategoryItem } from '../../types';
 import type { NewsListResult, NewsDetailResult, NewsSearchResult, PlatformModule } from '../types';
 
+/** 解码 HTML 实体（少数派 feed 的 description 含 &lt;a href=&#34;... 等实体） */
+function decodeEntities(text: string): string {
+  const cp = (n: number): string => {
+    try { return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ''; } catch { return ''; }
+  };
+  return String(text || '')
+    .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'").replace(/&nbsp;/gi, ' ')
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => cp(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_m, dec) => cp(parseInt(dec, 10)))
+    .replace(/&amp;/gi, '&');
+}
+
+/** 将 HTML 片段清洗为纯文本：双重解码 → 去标签/属性 → 折叠空白 */
+function cleanHtmlText(text: string): string {
+  let s = decodeEntities(String(text || ''));
+  s = decodeEntities(s);
+  s = s.replace(/<\/?[a-zA-Z][^>]*>/g, ' ').replace(/<[^>]*>/g, ' ');
+  s = s.replace(/\b[a-zA-Z-]+="[^"]*"/g, ' ').replace(/\b[a-zA-Z-]+='[^']*'/g, ' ');
+  s = s.replace(/[<>]/g, ' ');
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+/** 规范化详情 URL：RSS link 可能是纯数字 id 或相对路径，统一成绝对地址 */
+function normalizeUrl(id: string, rawUrl: string): string {
+  let u = decodeEntities(String(rawUrl || '')).trim();
+  if (/^https?:\/\//i.test(u)) return u;
+  if (/^\/\//.test(u)) return 'https:' + u;
+  if (/^\/post\//.test(u)) return 'https://sspai.com' + u;
+  // 纯数字 id
+  if (/^\d+$/.test(String(id))) return `https://sspai.com/post/${id}`;
+  return u || (id ? `https://sspai.com/post/${id}` : 'https://sspai.com');
+}
+
 function normalizeItem(item: any): NewsItem {
+  const rawId = String(item.id || item.aid || '');
+  // id 若已是完整 URL，提取出末尾数字作为稳定 id
+  const idMatch = rawId.match(/\/post\/(\d+)/);
+  const finalId = idMatch ? idMatch[1] : rawId;
   return {
-    id: String(item.id || item.aid || ''),
-    title: String(item.title || ''),
-    url: String(item.url || `https://sspai.com/post/${item.id || item.aid}`),
+    id: finalId,
+    title: cleanHtmlText(item.title || ''),
+    url: normalizeUrl(finalId, item.url || item.link || ''),
     source: 'sspai',
     sourceName: '少数派',
-    author: String(item.author || item.author_name || ''),
+    author: cleanHtmlText(item.author || item.author_name || ''),
     publishTime: Number(item.released_time || item.publishTime || Date.now()) * 1000,
-    summary: String(item.summary || item.description || ''),
+    summary: cleanHtmlText(item.summary || item.description || ''),
     cover: String(item.cover || item.banner || ''),
     hot: Number(item.like_count || item.view_count || 0),
   };
@@ -39,19 +77,20 @@ function parseRss(xml: string): any[] {
     
     let cover = '';
     if (descMatch) {
-      const imgMatch = descMatch[1].match(/<img[^>]+src="([^"]+)"/);
-      if (imgMatch) cover = imgMatch[1];
+      const decodedDesc = decodeEntities(descMatch[1]);
+      const imgMatch = decodedDesc.match(/<img[^>]+src="([^"]+)"/);
+      if (imgMatch) cover = decodeEntities(imgMatch[1]);
     }
     
     const id = guidMatch ? guidMatch[1].trim() : (linkMatch ? linkMatch[1].trim() : '');
     
     items.push({
       id,
-      title: titleMatch ? titleMatch[1].trim() : '',
-      link: linkMatch ? linkMatch[1].trim() : '',
-      description: descMatch ? descMatch[1].replace(/<[^>]+>/g, '').trim() : '',
+      title: titleMatch ? cleanHtmlText(titleMatch[1]) : '',
+      link: linkMatch ? decodeEntities(linkMatch[1]).trim() : '',
+      description: descMatch ? cleanHtmlText(descMatch[1]) : '',
       pubDate: pubTime,
-      author: creatorMatch ? creatorMatch[1].trim() : '',
+      author: creatorMatch ? cleanHtmlText(creatorMatch[1]) : '',
       cover,
     });
   }
@@ -102,7 +141,7 @@ const newsList = {
 
 const newsDetail = {
   async detail(id: string): Promise<NewsDetailResult | null> {
-    const url = id && id.startsWith('http') ? id : `https://sspai.com/post/${id}`;
+    const url = normalizeUrl(id, id);
     try {
       const resp = await httpFetch(url, {
         headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
@@ -110,11 +149,11 @@ const newsDetail = {
       const raw = resp.raw || String(resp.body || '');
       const titleMatch = raw.match(/<h1[^>]*>([\s\S]*?)<\/h1>/);
       const contentMatch = raw.match(/<div[^>]*class="[^"]*article-content[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
-      const content = contentMatch ? contentMatch[1].replace(/<[^>]+>/g, '').trim() : '';
+      const content = contentMatch ? cleanHtmlText(contentMatch[1]) : '';
       return {
         news: {
           id,
-          title: titleMatch ? titleMatch[1].replace(/<[^>]+>/g, '').trim() : '',
+          title: titleMatch ? cleanHtmlText(titleMatch[1]) : '',
           url,
           source: 'sspai',
           sourceName: '少数派',

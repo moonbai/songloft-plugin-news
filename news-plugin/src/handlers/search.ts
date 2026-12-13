@@ -70,6 +70,27 @@ function normalizeHot(items: NewsItem[]): NewsItem[] {
   });
 }
 
+/**
+ * 单个平台搜索的软超时（毫秒）。
+ * QuickJS 沙箱里的 fetch 可能是串行的，11 个平台若某个卡住会把整轮搜索拖到
+ * 超过前端 60s 超时（表现为 "signal is aborted without reason"）。
+ * 这里给每个平台设软超时，到点返回空数组，保证 Promise.all 一定在时限内完成。
+ */
+const PER_PLATFORM_SEARCH_TIMEOUT_MS = 25000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) { settled = true; resolve(fallback); }
+    }, ms);
+    promise.then(
+      (val) => { if (!settled) { settled = true; clearTimeout(timer); resolve(val); } },
+      () => { if (!settled) { settled = true; clearTimeout(timer); resolve(fallback); } },
+    );
+  });
+}
+
 /** 实际执行跨平台搜索（被当天缓存包裹） */
 async function performSearch(
   keyword: string,
@@ -81,15 +102,22 @@ async function performSearch(
     ? HOTBOARD_SOURCES.filter(s => platformModules[s])
     : [source_id].filter(s => platformModules[s]);
 
-  const promises = sourceIds.map(async (sid) => {
-    const news = await searchNews(sid, keyword, 30);
-    return normalizeHot(news);
-  });
+  // 每个平台独立软超时：到点返回空数组。由于所有 timer 同时开始计时，
+  // Promise.all 最晚在 PER_PLATFORM_SEARCH_TIMEOUT_MS 内完成（即便底层 fetch 串行卡住），
+  // 保证后端一定在前端 60s 超时前响应，不再出现 "signal is aborted"。
+  const perPlatform = sourceIds.map(sid =>
+    withTimeout(
+      searchNews(sid, keyword, 30).then(news => normalizeHot(news)),
+      PER_PLATFORM_SEARCH_TIMEOUT_MS,
+      [] as NewsItem[],
+    )
+  );
 
-  const results = await Promise.all(promises);
+  const results = await Promise.all(perPlatform);
+
   const allNews: NewsItem[] = [];
   for (const arr of results) {
-    allNews.push(...arr);
+    if (Array.isArray(arr)) allNews.push(...arr);
   }
 
   allNews.sort((a, b) => ((b as any).hotLevel || 0) - ((a as any).hotLevel || 0));

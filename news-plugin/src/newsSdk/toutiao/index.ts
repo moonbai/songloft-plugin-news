@@ -81,12 +81,40 @@ const newsSearch = {
   },
 };
 
+/** 备用热榜：旧 list/feed 接口常返回空，改用 hot-event/hot-board 官方热榜接口 */
+async function fetchHotBoard(page: number, limit: number): Promise<NewsItem[]> {
+  const resp = await httpFetch('https://www.toutiao.com/hot-event/hot-board/?origin=toutiao_pc', {
+    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+  });
+  const data = resp.body as any;
+  const list = (data?.data as any[]) || [];
+  const start = (page - 1) * limit;
+  return list.slice(start, start + limit).map((item: any) => ({
+    id: String(item.ClusterId || item.ClusterIdStr || ''),
+    title: String(item.Title || ''),
+    url: String(item.Url || ''),
+    source: 'toutiao',
+    sourceName: '今日头条',
+    publishTime: Date.now(),
+    summary: String(item.LabelDesc || ''),
+    cover: String(item.Image?.url || ''),
+    hot: Number(item.HotValue || 0),
+  }));
+}
+
 const hotboard = {
   async boards() {
     return [{ id: 'hot', name: '今日热榜', source: 'toutiao' }];
   },
   async list(id: string, page: number, limit: number): Promise<NewsListResult> {
-    return newsList.list('news_hot', page, limit);
+    // 先试旧接口，为空则回退到热榜专用接口
+    let result = await newsList.list('news_hot', page, limit);
+    if (!result.news || result.news.length === 0) {
+      songloft.log.info('toutiao hotboard: list/feed empty, fallback to hot-board');
+      const news = await fetchHotBoard(page, limit);
+      result = { news, hasMore: false };
+    }
+    return result;
   },
 };
 
