@@ -1,12 +1,13 @@
 // 播放器 HTTP 处理
 import { parseQuery } from '@songloft/plugin-sdk';
-import type { HTTPRequest, CreateSongInput, Song } from '@songloft/plugin-sdk';
+import type { HTTPRequest, HTTPResponse, Song } from '@songloft/plugin-sdk';
 import { platformModules } from '../newsSdk/facade';
 import { successResponse, errorResponse, badRequestResponse, parseJsonBody } from './response';
 import {
   getPlaylists, addToPlaylist, removeFromPlaylist, clearPlaylist,
   getTtsConfig, setTtsConfig,
   buildTtsScript,
+  buildReadableText, estimateDuration,
 } from '../player';
 import { synthesizeWithCache } from '../player/edgeTts';
 import type { PlaylistItem, TtsConfig } from '../player';
@@ -31,8 +32,22 @@ function uint8ToBase64(arr: Uint8Array): string {
  * 把 NewsItem 转成官方 songs.create 的入参
  * - 原生音频：url 填 audioUrl
  * - TTS 新闻：url 填插件内的 TTS 音频流接口，宿主播放时实时生成音频
+ *
+ * 朗读文本走 buildReadableText（标题 + 来源 + 摘要 + 已有正文）；
+ * 正文缺失时 resolve 流程会先拉详情补齐。
  */
-function newsToSongInput(news: NewsItem): CreateSongInput | null {
+type SongInput = {
+  url?: string;
+  title: string;
+  artist?: string;
+  album?: string;
+  coverUrl?: string;
+  duration?: number;
+  sourceData?: string;
+  dedupKey?: string;
+};
+
+function newsToSongInput(news: NewsItem): SongInput | null {
   if (!news || !news.title) return null;
 
   // 空 id 生成 fallback，避免 dedupKey 无效
@@ -41,19 +56,10 @@ function newsToSongInput(news: NewsItem): CreateSongInput | null {
   ).slice(0, 16);
 
   const isTts = !news.audioUrl;
+  const ttsText = buildReadableText(news, news.content);
 
-  // 清洗 TTS 文本
-  const rawText = news.title + '。' + (news.summary || '');
-  const ttsText = rawText
-    .replace(/<[^>]+>/g, '')
-    .replace(/&[a-z]+;/gi, ' ')
-    .replace(/https?:\/\/[^\s<]+/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 500);
-
-  // 估算时长：中文约240字/分钟
-  const estimatedDuration = isTts ? Math.max(10, Math.ceil(ttsText.length / 240 * 60)) : (news.audioDuration || 0);
+  // 估算时长（秒），中文约 240 字/分钟
+  const estimatedDuration = isTts ? estimateDuration(ttsText, 1.0) : (news.audioDuration || 0);
 
   // TTS 模式：url 填插件内的 TTS 音频流接口
   // 原生音频模式：url 填 audioUrl
@@ -69,6 +75,9 @@ function newsToSongInput(news: NewsItem): CreateSongInput | null {
     newsId,
     source: news.source,
     sourceUrl: news.url,
+    title: news.title,
+    artist: news.sourceName || news.author || news.source,
+    coverUrl: news.cover,
     isTts,
     ttsText,
   });
@@ -105,28 +114,31 @@ export function createPlayerHandlers() {
         let audioDuration = news.audioDuration;
         let content = news.content;
 
-        // 如果没有 audioUrl 但有详情，先获取详情
-        if (!audioUrl && module && !news.content) {
+        // 如果没有 audioUrl 但有详情，先获取详情（补正文用于全文朗读）
+        if (module && (!news.content || !audioUrl)) {
           try {
             const detail = await module.newsDetail.detail(news.id);
             if (detail) {
-              audioUrl = detail.news.audioUrl;
-              audioDuration = detail.news.audioDuration;
-              content = detail.content;
+              audioUrl = detail.news.audioUrl || audioUrl;
+              audioDuration = detail.news.audioDuration || audioDuration;
+              if (detail.content) content = detail.content;
             }
           } catch (e) {
-            // 忽略
+            // 详情拉取失败不阻塞：退回标题 + 摘要朗读
           }
         }
 
-        const ttsScript = enableTts ? buildTtsScript(news, content) : null;
+        const mergedNews: NewsItem = { ...news, audioUrl, audioDuration, content };
+        const ttsScript = enableTts ? buildTtsScript(mergedNews, content) : null;
+        const readableText = enableTts ? buildReadableText(mergedNews, content) : null;
 
         return successResponse({
-          news: { ...news, audioUrl, audioDuration, content },
+          news: mergedNews,
           audioUrl: audioUrl || null,
           audioDuration: audioDuration || 0,
           hasAudio: !!audioUrl,
           ttsScript,
+          readableText,
           ttsEnabled: enableTts,
         });
       } catch (e) {
@@ -164,6 +176,9 @@ export function createPlayerHandlers() {
           summary: news.summary,
           publishTime: news.publishTime,
           addTime: Date.now(),
+          // 正文/朗读文本随列表项保存，前端队列连读时无需再次请求详情
+          content: news.content,
+          ttsText: buildReadableText(news, news.content),
         };
 
         const success = await addToPlaylist(item, listName);
@@ -256,7 +271,8 @@ export function createPlayerHandlers() {
       try {
         const query = parseQuery(req.query);
         const limit = Number(query.limit) || 30;
-        const platforms = ['weibo', '36kr', 'toutiao', 'wangyi', 'pengpai', 'baidu', 'zhihu'];
+        // 全部内置平台都可经 TTS 朗读，与宿主搜索的 PLAYABLE_SOURCES 保持一致
+        const platforms = ['weibo', 'zhihu', 'baidu', '36kr', 'ithome', 'huxiu', 'sspai', 'juejin', 'toutiao', 'pengpai', 'wangyi'];
 
         const promises = platforms.map(async (sourceId) => {
           try {
@@ -277,6 +293,7 @@ export function createPlayerHandlers() {
               ...n,
               hasAudio: !!n.audioUrl,
               canTts: n.ttsEnabled !== false,
+              ttsText: buildReadableText(n, n.content),
             });
           }
         }
@@ -344,7 +361,7 @@ export function createPlayerHandlers() {
           return badRequestResponse('newsList is required and must be non-empty');
         }
 
-        const inputs: CreateSongInput[] = [];
+        const inputs: SongInput[] = [];
         const skipped: { id: string; title: string; reason: string }[] = [];
         for (const n of newsList) {
           if (!n || !n.title) {
@@ -423,11 +440,9 @@ export function createPlayerHandlers() {
     },
 
     /**
-     * TTS 音频流接口 - 供宿主原生播放器调用
-     * 通过在线 TTS 服务（百度翻译）实时生成 MP3 音频并返回
-     *
-     * 注意：宿主 HTTPResponse.body 只接受 string 类型，
-     * 因此音频数据 base64 编码后作为 string 返回，前端解码为 Blob 播放。
+     * TTS 音频流接口 - 供内置页面与宿主原生播放器调用
+     * Edge 优先、失败回落百度，实时生成 MP3；base64 编码后作为 string 返回
+     * （宿主 HTTPResponse.body 只接受 string），前端解码为 Blob 播放。
      */
     async ttsStream(req: HTTPRequest) {
       try {
@@ -454,23 +469,32 @@ export function createPlayerHandlers() {
           };
         }
 
-        songloft.log.info('ttsStream: generating audio for text length=' + text.length);
+        // 持久化配置里的 useEdgeTts 决定是否允许 Edge；显式 forceBaidu 优先。
+        // 前端未带 useEdge=0 时读取本地配置，保持"Edge 优先、百度兜底"默认行为。
+        const persisted = await getTtsConfig();
+        const queryForceBaidu = query.forceBaidu === '1' || query.forceBaidu === 'true';
+        const edgeAllowed = query.useEdge !== '0' && persisted.useEdgeTts !== false;
+        const forceBaidu = queryForceBaidu || !edgeAllowed;
 
-        const audioBuffer = await synthesizeWithCache(text, { voice, rate, pitch, volume });
+        songloft.log.info('ttsStream: generating audio for text length=' + text.length + ' edge=' + edgeAllowed);
+
+        const audioBuffer = await synthesizeWithCache(text, { voice, rate, pitch, volume, forceBaidu });
 
         songloft.log.info('ttsStream: audio generated, size=' + audioBuffer.length);
 
         // base64 编码（宿主 body 只接受 string）
         const base64Audio = uint8ToBase64(audioBuffer);
 
+        const headers: Record<string, string> = {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'X-Audio-Base64': '1',
+          'X-Audio-Size': String(audioBuffer.length),
+          'Cache-Control': 'public, max-age=86400',
+        };
+
         return {
           statusCode: 200,
-          headers: {
-            'Content-Type': 'text/plain; charset=utf-8',
-            'X-Audio-Base64': '1',
-            'X-Audio-Size': String(audioBuffer.length),
-            'Cache-Control': 'public, max-age=86400',
-          },
+          headers,
           body: base64Audio,
         };
       } catch (e) {

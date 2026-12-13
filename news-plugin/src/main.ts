@@ -72,18 +72,13 @@ function setupRouter(): void {
   router.post('/api/player/register-batch', playerHandlers.registerBatch);
   router.get('/api/player/tts-stream', playerHandlers.ttsStream);
 
-  // TTS 音频接口 - 百度TTS已失效（返回502 "Not verified user"），
-  // 此端点保留以兼容旧前端调用，但返回明确错误。
-  // 前端应直接使用浏览器原生 speechSynthesis 进行朗读。
-  router.get('/api/player/tts-audio', async (req) => {
-    const query = parseQuery(req.query);
-    const text = String(query.text || '');
-    if (!text) return jsonResponse({ code: 400, msg: 'text is required' }, 400);
-    return jsonResponse({
-      code: 502,
-      msg: 'Online TTS service is no longer available, please use browser speechSynthesis',
-    }, 502);
-  });
+  // 旧版 TTS 音频接口已废弃，仅保留路由兼容历史前端；在线朗读统一走 /api/player/tts-stream。
+  router.get('/api/player/tts-audio', async () =>
+    jsonResponse(
+      { code: 502, msg: 'Legacy tts-audio endpoint retired; use /api/player/tts-stream' },
+      502,
+    ),
+  );
 
   // 歌单列表（参考电台插件，前端通过 P.apiGet 调用）
   router.get('/api/playlists', async () => {

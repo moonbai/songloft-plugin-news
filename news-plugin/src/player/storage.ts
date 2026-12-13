@@ -16,6 +16,10 @@ export interface PlaylistItem {
   summary?: string;
   publishTime: number;
   addTime: number;
+  /** 正文（详情拉取后回填），用于全文朗读 */
+  content?: string;
+  /** 已清洗的朗读纯文本，供宿主/前端直接使用 */
+  ttsText?: string;
 }
 
 export interface TtsConfig {
@@ -26,17 +30,20 @@ export interface TtsConfig {
   autoPlayNext: boolean;
   enableTts: boolean;
   useEdgeTts: boolean;
+  /** 浏览器系统语音兜底开关；默认关闭，在线 TTS 为主路径 */
+  useBrowserTts?: boolean;
 }
 
 export function getDefaultTtsConfig(): TtsConfig {
   return {
-    voice: 'zh-CN',
+    voice: 'zh-CN-XiaoxiaoNeural',
     rate: 1.0,
     pitch: 1.0,
     volume: 1.0,
     autoPlayNext: true,
     enableTts: true,
     useEdgeTts: true,
+    useBrowserTts: false,
   };
 }
 

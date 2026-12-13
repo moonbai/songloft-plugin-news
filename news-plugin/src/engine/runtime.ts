@@ -39,7 +39,7 @@ export class SourceRuntime {
 
       // 2. 执行用户脚本 (注册 handlers)
       const execResult = await songloft.jsenv.execute(this.envName, this.script + '\n;lx.notifyInited();', 10000);
-      if (!execResult.ok && execResult.error) {
+      if (execResult.error) {
         songloft.log.warn(`[${this.name}] Script execution warning: ${execResult.error}`);
       }
 
@@ -51,7 +51,7 @@ export class SourceRuntime {
         ['inited'],
       );
 
-      if (!waitResult.ok) {
+      if (waitResult.error) {
         songloft.log.error(`[${this.name}] Init failed: ${waitResult.error || 'timeout'}`);
         await this.destroy();
         return false;
@@ -104,7 +104,7 @@ export class SourceRuntime {
       ['dispatchResult', 'dispatchError'],
     );
 
-    if (!result.ok) {
+    if (result.error) {
       throw new Error(`Source ${this.name} dispatch failed: ${result.error || 'timeout'}`);
     }
 

@@ -5,6 +5,8 @@ class EdgeTTSClient {
   async synthesize(text, config) {
     const params = new URLSearchParams();
     params.set('text', text);
+    if (config && config.voice) params.set('voice', config.voice);
+    if (config && config.useEdge === false) params.set('useEdge', '0');
     if (config && config.rate != null) params.set('rate', String(config.rate));
     if (config && config.pitch != null) params.set('pitch', String(config.pitch));
     if (config && config.volume != null) params.set('volume', String(config.volume));
@@ -49,13 +51,14 @@ class NewsPlayer {
     this.isPlaying = false;
     this.ttsUtterances = [];
     this.ttsConfig = {
-      voice: 'zh-CN',
+      voice: 'zh-CN-XiaoxiaoNeural',
       rate: 1.0,
       pitch: 1.0,
       volume: 1.0,
       autoPlayNext: true,
       enableTts: true,
       useEdgeTts: true,
+      useBrowserTts: false,
     };
     this.edgeTts = new EdgeTTSClient();
     this._edgeTtsAudioUrl = null;
@@ -271,71 +274,71 @@ class NewsPlayer {
   
   async _playTts(news) {
     try {
-      // 获取 TTS 脚本（含 content）
-      const result = await api('/player/resolve', {
-        method: 'POST',
-        body: JSON.stringify({ news, enableTts: true }),
-      });
+      // 已有完整朗读文本（来自本地播放列表/宿主条目）时，可直接用在线 TTS；
+      // 否则请求后端拉详情、组装朗读脚本与纯文本。
+      let ttsScript = null;
+      let readableText = news.ttsText || '';
 
-      if (result.code !== 0) {
-        songloftToast && songloftToast('加载失败: ' + (result.msg || '未知错误'), 'error');
-        return;
+      if (!readableText || news.content) {
+        const result = await api('/player/resolve', {
+          method: 'POST',
+          body: JSON.stringify({ news, enableTts: true }),
+        });
+
+        if (result.code === 0 && result.data) {
+          const data = result.data;
+          ttsScript = data.ttsScript || [];
+          readableText = data.readableText || readableText;
+          // 详情正文回填到当前条目，供队列内其他逻辑使用
+          if (data.news && data.news.content && this.currentItem) {
+            this.currentItem.content = data.news.content;
+          }
+        } else {
+          console.warn('[TTS] resolve failed:', result.msg);
+        }
       }
 
-      const data = result.data;
-      const ttsScript = data.ttsScript || [];
-      if (!ttsScript || ttsScript.length === 0) {
+      if (!readableText) {
+        // 无朗读内容：打开原文兜底（WebView 中外链由宿主处理）
         songloftToast && songloftToast('该新闻无朗读内容', 'info');
+        this._openOriginalUrl(news);
         return;
       }
       this.isPlaying = true;
       this._emit('play', { item: this.currentItem, mode: 'tts' });
 
-      // 策略：优先尝试 speechSynthesis，如果不可用或失败，自动降级到 Edge TTS
-      // WebView 中通常 voices count = 0，这种情况下不等待直接降级到 Edge TTS
+      // 策略：在线 TTS（Edge 优先、百度兜底）为主路径；
+      // 仅当浏览器存在中文语音且配置未关闭浏览器朗读时，才用 speechSynthesis。
       const canUseSpeechSynth = this._checkSpeechSynthesis();
       let voicesReady = false;
-
       if (canUseSpeechSynth) {
-        // 如果已经有可用 voices，直接使用；否则最多等待 1.5s（避免 WebView 长时间空等）
         const currentVoices = window.speechSynthesis.getVoices();
-        if (currentVoices && currentVoices.length > 0) {
-          voicesReady = true;
-        } else {
-          voicesReady = await this._waitForVoices(1500);
-        }
+        voicesReady = !!(currentVoices && currentVoices.length > 0);
       }
 
-      if (voicesReady) {
+      if (voicesReady && this.ttsConfig.useBrowserTts !== false) {
         try {
           const zhVoice = this._pickChineseVoice();
-          if (zhVoice) {
-            console.log('[TTS] using speechSynthesis with voice:', zhVoice.lang, zhVoice.name);
-          } else {
-            console.warn('[TTS] no Chinese voice found, using default');
-          }
-          await this._speakSegments(ttsScript, zhVoice);
+          console.log('[TTS] using speechSynthesis voice:', zhVoice ? zhVoice.name : 'default');
+          await this._speakSegments(ttsScript || this._segmentsFromText(readableText), zhVoice);
           return;
         } catch (e) {
-          console.warn('[TTS] speechSynthesis failed, falling back to Edge TTS:', e);
+          console.warn('[TTS] speechSynthesis failed, falling back to online TTS:', e);
         }
-      } else {
-        console.log('[TTS] no voices available, using Edge TTS directly');
       }
 
-      // 降级到 Edge TTS
-      if (this.ttsConfig.useEdgeTts !== false) {
-        console.log('[TTS] using Edge TTS as fallback');
-        songloftToast && songloftToast('正在使用在线 TTS 朗读...', 'info');
-        await this._playTtsWithEdge(ttsScript);
-      } else {
-        songloftToast && songloftToast('当前环境不支持语音朗读', 'error');
-        this._openOriginalUrl(news);
-      }
+      // 在线 TTS：后端合成 MP3 后由 <audio> 播放
+      console.log('[TTS] using online TTS (edge-first, baidu fallback)');
+      await this._playTtsWithOnline(readableText);
     } catch (e) {
       console.error('[TTS] _playTts error:', e);
       songloftToast && songloftToast('TTS 失败: ' + (e && e.message ? e.message : String(e)), 'error');
     }
+  }
+
+  /** 纯文本转单段朗读脚本（浏览器 TTS 兜底用） */
+  _segmentsFromText(text) {
+    return [{ id: 'online-tts', type: 'content', text: String(text || '').trim() }];
   }
 
   _checkSpeechSynthesis() {
@@ -350,17 +353,9 @@ class NewsPlayer {
     return true;
   }
 
-  async _playTtsWithEdge(segments) {
-    // 合并所有文本段（跳过 pause 类型）
-    const textParts = [];
-    for (const seg of segments) {
-      if (seg.type !== 'pause' && seg.text && seg.text.trim()) {
-        textParts.push(seg.text.trim());
-      }
-    }
-    const fullText = textParts.join('。');
-    
-    if (!fullText) {
+  async _playTtsWithOnline(fullText) {
+    const text = String(fullText || '').trim();
+    if (!text) {
       songloftToast && songloftToast('没有可朗读的文本', 'info');
       return;
     }
@@ -372,7 +367,9 @@ class NewsPlayer {
         this._edgeTtsAudioUrl = null;
       }
 
-      const audioUrl = await this.edgeTts.synthesize(fullText, {
+      const audioUrl = await this.edgeTts.synthesize(text, {
+        voice: this.ttsConfig.voice,
+        useEdge: this.ttsConfig.useEdgeTts !== false,
         rate: this.ttsConfig.rate,
         pitch: this.ttsConfig.pitch,
         volume: this.ttsConfig.volume,
@@ -384,7 +381,7 @@ class NewsPlayer {
       this.audio.volume = this.ttsConfig.volume;
       await this.audio.play();
     } catch (e) {
-      console.error('[TTS] Edge TTS failed:', e);
+      console.error('[TTS] online TTS failed:', e);
       songloftToast && songloftToast('在线 TTS 失败: ' + (e.message || String(e)), 'error');
       throw e;
     }
@@ -904,7 +901,7 @@ function renderNewsItem(item, index, showPlayActions = true, isAggregate = false
   }
 
   return `
-    <div class="news-item ${topCardClass}" data-id="${escapeHtml(item.id)}" data-source="${escapeHtml(item.source)}" data-url="${escapeHtml(item.url || '')}">
+    <div class="news-item ${topCardClass}" data-id="${escapeHtml(item.id)}" data-source="${escapeHtml(item.source)}" data-url="${escapeHtml(item.url || '')}" data-cover="${escapeHtml(item.cover || '')}" data-audio-duration="${escapeHtml(item.audioDuration || '')}">
       <div class="news-meta">
         ${rankHtml}
         <span class="news-source">${escapeHtml(item.sourceName || item.source)}</span>
@@ -1004,10 +1001,12 @@ function collectItemFromEl(el) {
   const titleEl = el.querySelector('.news-title');
   const metaEl = el.querySelector('.news-meta');
   const summaryEl = el.querySelector('.news-summary');
-  
+
   const sourceName = metaEl?.querySelector('.news-source')?.textContent || source;
   const audioBadge = metaEl?.querySelector('.audio-badge');
-  
+  const audioBtn = el.querySelector('.play-btn[data-action="play-audio"]');
+  const audioUrl = audioBtn?.dataset.url || '';
+
   return {
     id,
     source,
@@ -1015,7 +1014,10 @@ function collectItemFromEl(el) {
     title: titleEl?.textContent || '',
     summary: summaryEl?.textContent || '',
     url: el.dataset.url || '',
-    audioUrl: el.querySelector('.play-btn[data-action="play-audio"]')?.dataset.url || '',
+    cover: el.dataset.cover || '',
+    audioUrl,
+    // 列表卡片不带正文，朗读时由 /player/resolve 拉详情补齐
+    audioDuration: el.dataset.audioDuration ? Number(el.dataset.audioDuration) : undefined,
   };
 }
 
@@ -1339,10 +1341,7 @@ function attachPlaylistHandlers(container, list) {
             loadPlaylist();
           }
         } else if (action === 'add-to-host') {
-          if (!item.audioUrl) {
-            showSnack('该新闻无音频，无法加入歌单', 'info');
-            return;
-          }
+          // TTS 新闻同样可以加入宿主歌单（source_data 携带朗读文本）
           if (!P) {
             showSnack('宿主桥接不可用，请在 Songloft 应用中打开', 'error');
             return;
@@ -1642,35 +1641,45 @@ function initSettingsUI() {
     const cfg = player.getTtsConfig();
     ttsEnable.checked = cfg.enableTts !== false;
     ttsUseEdge.checked = cfg.useEdgeTts !== false;
+    // 音色下拉：在线 TTS 默认 Edge 中文女声；浏览器语音项保留给系统朗读
+    const currentVoice = cfg.voice || 'zh-CN-XiaoxiaoNeural';
+    const edgeVoices = ['zh-CN-XiaoxiaoNeural', 'zh-CN-YunxiNeural', 'zh-CN-YunyangNeural', 'zh-CN-XiaoyiNeural'];
+    const existing = Array.from(ttsVoice.options).map(o => o.value);
+    edgeVoices.forEach(v => {
+      if (!existing.includes(v)) {
+        const opt = document.createElement('option');
+        opt.value = v;
+        opt.textContent = v;
+        ttsVoice.appendChild(opt);
+      }
+    });
+    ttsVoice.value = currentVoice;
     ttsRate.value = cfg.rate || 1.0;
     ttsPitch.value = cfg.pitch || 1.0;
     ttsVolume.value = Math.round((cfg.volume != null ? cfg.volume : 1.0) * 100);
     ttsRateValue.textContent = Number(ttsRate.value).toFixed(1) + 'x';
     ttsPitchValue.textContent = Number(ttsPitch.value).toFixed(1);
     ttsVolumeValue.textContent = ttsVolume.value + '%';
-    // 选中当前 voice
-    if (cfg.voice) {
-      const opt = Array.from(ttsVoice.options).find(o => o.value === cfg.voice);
-      if (opt) ttsVoice.value = cfg.voice;
-    }
   }
 
-  // 加载浏览器可用 voice
+  // 浏览器语音仅作为可选兜底；在线 Edge 音色始终保留在下拉中
   function loadBrowserVoices() {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const voices = window.speechSynthesis.getVoices() || [];
     const zhVoices = voices.filter(v => /^zh/i.test(v.lang) || /chinese/i.test(v.name));
     if (zhVoices.length === 0) return;
-    // 保留"中文（自动）"选项
     const currentValue = ttsVoice.value;
-    ttsVoice.innerHTML = '<option value="zh-CN">中文（自动）</option>';
+    // 不清空在线 Edge 音色选项，仅追加浏览器系统语音
+    const sysValues = new Set(Array.from(ttsVoice.options).map(o => o.value));
     zhVoices.forEach(v => {
-      const opt = document.createElement('option');
-      opt.value = v.name;
-      opt.textContent = v.name + ' (' + v.lang + ')';
-      ttsVoice.appendChild(opt);
+      if (!sysValues.has(v.name)) {
+        const opt = document.createElement('option');
+        opt.value = v.name;
+        opt.textContent = v.name + ' (' + v.lang + ')';
+        ttsVoice.appendChild(opt);
+      }
     });
-    ttsVoice.value = currentValue;
+    if (currentValue) ttsVoice.value = currentValue;
   }
 
   // 滑块实时显示
@@ -1693,6 +1702,8 @@ function initSettingsUI() {
     const config = {
       enableTts: ttsEnable.checked,
       useEdgeTts: ttsUseEdge.checked,
+      // 浏览器语音默认关闭；保持在线 TTS 为主路径
+      useBrowserTts: false,
       rate: Number(ttsRate.value),
       pitch: Number(ttsPitch.value),
       volume: Number(ttsVolume.value) / 100,
@@ -1714,6 +1725,7 @@ function initSettingsUI() {
     const tempConfig = {
       enableTts: true,
       useEdgeTts: ttsUseEdge.checked,
+      useBrowserTts: false,
       rate: Number(ttsRate.value),
       pitch: Number(ttsPitch.value),
       volume: Number(ttsVolume.value) / 100,
