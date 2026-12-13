@@ -392,17 +392,33 @@ export function createPlayerHandlers() {
         const songIds = songs.map(s => s.id);
         songloft.log.info('registerBatch: songIds=' + JSON.stringify(songIds.slice(0, 5)) + '...');
 
-        // 未指定歌单时，自动创建/复用「新闻资讯」歌单
+        // 目标歌单：优先用调用方指定且真实存在的歌单；否则自动创建/复用「新闻资讯」歌单。
+        // 关键修复：remote 歌曲（songs.create 产物）与 radio 类型歌单类型不兼容，
+        // 加入 radio 歌单会被宿主计入 skipped（表现为"添加歌单无效"）。故统一使用 normal 类型。
         let targetPlaylistId = playlistId;
+        if (targetPlaylistId) {
+          try {
+            const existing = await songloft.playlists.getById(targetPlaylistId);
+            if (!existing) {
+              songloft.log.warn('registerBatch: specified playlist ' + targetPlaylistId + ' not found, fallback to auto playlist');
+              targetPlaylistId = null;
+            }
+          } catch {
+            songloft.log.warn('registerBatch: getById failed for ' + targetPlaylistId + ', fallback to auto playlist');
+            targetPlaylistId = null;
+          }
+        }
+
         if (!targetPlaylistId && songIds.length > 0) {
           try {
             const allPlaylists = await songloft.playlists.list();
             songloft.log.info('registerBatch: allPlaylists count=' + allPlaylists.length);
-            const radioPlaylists = allPlaylists.filter((p: any) => p.type === 'radio' || !p.type);
-            let target = radioPlaylists.find((p: any) => p.name === '新闻资讯');
+            // 优先复用名为「新闻资讯」的 normal 歌单；其次任意 normal 歌单；都不存在则新建 normal 歌单
+            let target = allPlaylists.find((p: any) => p.name === '新闻资讯' && p.type === 'normal')
+              || allPlaylists.find((p: any) => p.type === 'normal');
             if (!target) {
-              target = await songloft.playlists.create({ name: '新闻资讯', type: 'radio' as any });
-              songloft.log.info('registerBatch: created new playlist id=' + (target as any).id);
+              target = await songloft.playlists.create({ name: '新闻资讯', type: 'normal' });
+              songloft.log.info('registerBatch: created new normal playlist id=' + (target as any).id);
             }
             targetPlaylistId = (target as any).id;
             songloft.log.info('registerBatch: auto-create/use playlist id=' + targetPlaylistId);
@@ -413,24 +429,36 @@ export function createPlayerHandlers() {
         }
 
         let added = 0;
+        let addSkipped = 0;
         let addError = '';
         if (targetPlaylistId && songIds.length > 0) {
           try {
             const result = await songloft.playlists.addSongs(targetPlaylistId, songIds);
             added = result.added;
-            songloft.log.info('registerBatch: addSongs added=' + added + ', skipped=' + result.skipped);
+            addSkipped = result.skipped;
+            songloft.log.info('registerBatch: addSongs added=' + added + ', skipped=' + result.skipped + ', playlist=' + targetPlaylistId);
           } catch (e) {
             addError = (e as Error).message;
             songloft.log.error('registerBatch: addSongs failed: ' + addError);
           }
-        } else if (!playlistId) {
+        } else if (songIds.length === 0) {
+          addError = '没有可加入的歌曲';
+        } else {
           addError = '未指定目标歌单';
+        }
+
+        // 若一首都没加进去，返回明确错误码，前端据此提示"添加歌单失败"而非误报成功
+        if (added === 0 && (addError || addSkipped > 0)) {
+          const reason = addError || `类型不兼容或歌曲已在歌单中（跳过 ${addSkipped} 首）`;
+          return errorResponse('加入歌单失败: ' + reason);
         }
 
         return successResponse({
           created: songs.length,
           added,
+          addSkipped,
           addError,
+          playlistId: targetPlaylistId,
           songs,
           skippedCount: skipped.length,
           skippedItems: skipped,

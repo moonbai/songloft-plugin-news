@@ -9,6 +9,7 @@ import { sources, platformModules } from './newsSdk/facade';
 import { createSearchHandlers, createNewsHandlers, createPlayerHandlers } from './handlers';
 import { hostSearchHandler, hostMusicUrlHandler } from './handlers/host';
 import { getAggregatedHotboard } from './aggregate';
+import { pruneStaleCache } from './cache';
 
 let router: ReturnType<typeof createRouter> | null = null;
 let runtimeManager: RuntimeManager | null = null;
@@ -82,11 +83,17 @@ function setupRouter(): void {
     ),
   );
 
-  // 歌单列表（参考电台插件，前端通过 P.apiGet 调用）
+  // 歌单列表（前端通过 P.apiGet 调用）
+  // 返回全部可写歌单：normal 与 radio 都列出。
+  // 注意：songs.create 产出的是 remote 歌曲，加入 radio 歌单会类型不兼容被跳过，
+  // 因此前端默认应优先选 normal 歌单；这里把 normal 排在前面并给出推荐标记。
   router.get('/api/playlists', async () => {
     const playlists = await songloft.playlists.list();
-    const radioPlaylists = playlists.filter((p: any) => p.type === 'radio');
-    return jsonResponse({ playlists: radioPlaylists });
+    const ordered = [...playlists].sort((a: any, b: any) => {
+      if (a.type === b.type) return 0;
+      return a.type === 'normal' ? -1 : 1;
+    }).map((p: any) => ({ ...p, recommended: p.type === 'normal' }));
+    return jsonResponse({ playlists: ordered });
   });
 
   // 创建歌单
@@ -105,7 +112,8 @@ function setupRouter(): void {
   // 设置接口（参考电台插件）
   router.get('/api/settings', async () => {
     const lastPlaylistId = (await songloft.storage.get('last_playlist_id')) as number | null;
-    return jsonResponse({ last_playlist_id: lastPlaylistId ?? 2 });
+    // 不再回退到硬编码 id=2；由前端 loadPlaylists 按 normal 歌单自动选择
+    return jsonResponse({ last_playlist_id: lastPlaylistId ?? null });
   });
 
   router.post('/api/settings', async (req) => {
@@ -132,7 +140,8 @@ function setupRouter(): void {
       const query = parseQuery(req.query);
       const limit = Number(query.limit) || 50;
       const category = String(query.category || 'all');
-      const data = await getAggregatedHotboard(limit, normalizeTitle, SOURCE_NAMES, category);
+      const forceRefresh = query.refresh === '1' || query.force === '1';
+      const data = await getAggregatedHotboard(limit, normalizeTitle, SOURCE_NAMES, category, forceRefresh);
       return jsonResponse({ code: 0, msg: 'success', data });
     } catch (e) {
       songloft.log.error('aggregate/hotboard error: ' + (e as Error).message);
@@ -163,6 +172,11 @@ function setupRouter(): void {
     setupRouter();
 
     songloft.log.info('news plugin: router ready');
+
+    // 后台清理 7 天前的旧缓存条目（失败不影响启动）
+    void pruneStaleCache().catch((e) => {
+      songloft.log.warn('news plugin: cache prune skipped: ' + (e as Error).message);
+    });
 
     // 异步加载已存储的 source（失败不影响核心功能）
     try {

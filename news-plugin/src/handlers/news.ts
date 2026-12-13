@@ -3,6 +3,7 @@ import { parseQuery } from '@songloft/plugin-sdk';
 import type { HTTPRequest } from '@songloft/plugin-sdk';
 import { platformModules } from '../newsSdk/facade';
 import { successResponse, errorResponse, badRequestResponse } from './response';
+import { cachedToday } from '../cache';
 import type { RuntimeManager } from '../engine';
 
 export function createNewsHandlers(runtimeManager: RuntimeManager) {
@@ -35,8 +36,14 @@ export function createNewsHandlers(runtimeManager: RuntimeManager) {
         const category = String(query.category || '');
         const page = Number(query.page) || 1;
         const limit = Number(query.limit) || 20;
+        const forceRefresh = query.refresh === '1' || query.force === '1';
 
-        const result = await runtimeManager.fetchNewsList(source_id, category, page, limit);
+        const result = await cachedToday(
+          'news_list',
+          `${source_id}|${category}|p${page}|n${limit}`,
+          () => runtimeManager.fetchNewsList(source_id, category, page, limit),
+          forceRefresh,
+        );
         return successResponse(result);
       } catch (e) {
         return errorResponse('Failed to get list: ' + (e as Error).message);
@@ -72,11 +79,17 @@ export function createNewsHandlers(runtimeManager: RuntimeManager) {
         const board_id = String(query.board_id || 'hot');
         const page = Number(query.page) || 1;
         const limit = Number(query.limit) || 30;
+        const forceRefresh = query.refresh === '1' || query.force === '1';
 
         const module = platformModules[source_id];
         if (!module) return badRequestResponse('Unknown source');
 
-        const result = await module.hotboard.list(board_id, page, limit);
+        const result = await cachedToday(
+          'hotboard',
+          `${source_id}|${board_id}|p${page}|n${limit}`,
+          () => module.hotboard.list(board_id, page, limit),
+          forceRefresh,
+        );
         return successResponse(result);
       } catch (e) {
         return errorResponse('Failed to get hotboard: ' + (e as Error).message);

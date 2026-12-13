@@ -3,6 +3,7 @@ import { parseQuery } from '@songloft/plugin-sdk';
 import type { HTTPRequest } from '@songloft/plugin-sdk';
 import { sources, platformModules } from '../newsSdk/facade';
 import { successResponse, errorResponse, badRequestResponse, parseJsonBody } from './response';
+import { cachedToday } from '../cache';
 import type { NewsItem } from '../types';
 
 const HOTBOARD_SOURCES = ['baidu', 'zhihu', 'wangyi', 'weibo', '36kr', 'ithome', 'huxiu', 'sspai', 'juejin', 'toutiao', 'pengpai'];
@@ -69,6 +70,35 @@ function normalizeHot(items: NewsItem[]): NewsItem[] {
   });
 }
 
+/** 实际执行跨平台搜索（被当天缓存包裹） */
+async function performSearch(
+  keyword: string,
+  source_id: string,
+  page: number,
+  page_size: number,
+): Promise<{ results: NewsItem[]; total: number }> {
+  const sourceIds = source_id === 'all'
+    ? HOTBOARD_SOURCES.filter(s => platformModules[s])
+    : [source_id].filter(s => platformModules[s]);
+
+  const promises = sourceIds.map(async (sid) => {
+    const news = await searchNews(sid, keyword, 30);
+    return normalizeHot(news);
+  });
+
+  const results = await Promise.all(promises);
+  const allNews: NewsItem[] = [];
+  for (const arr of results) {
+    allNews.push(...arr);
+  }
+
+  allNews.sort((a, b) => ((b as any).hotLevel || 0) - ((a as any).hotLevel || 0));
+
+  const start = (page - 1) * page_size;
+  const pageData = allNews.slice(start, start + page_size);
+  return { results: pageData, total: allNews.length };
+}
+
 export function createSearchHandlers() {
   return {
     async search(req: HTTPRequest) {
@@ -76,6 +106,7 @@ export function createSearchHandlers() {
         const query = parseQuery(req.query);
 
         let keyword: string, source_id: string, page: number, page_size: number;
+        let bodyRefresh = false;
 
         if (req.body) {
           const parsed = parseJsonBody(req.body);
@@ -83,6 +114,8 @@ export function createSearchHandlers() {
           source_id = String(parsed.source_id || 'all');
           page = Number(parsed.page) || 1;
           page_size = Number(parsed.page_size) || 20;
+          bodyRefresh = parsed.refresh === true || parsed.force === true ||
+            parsed.refresh === '1' || parsed.force === '1';
         } else {
           keyword = String(query.keyword || '');
           source_id = String(query.source_id || 'all');
@@ -92,31 +125,16 @@ export function createSearchHandlers() {
 
         if (!keyword) return badRequestResponse('Keyword is required');
 
-        const sourceIds = source_id === 'all'
-          ? HOTBOARD_SOURCES.filter(s => platformModules[s])
-          : [source_id].filter(s => platformModules[s]);
+        const forceRefresh = query.refresh === '1' || query.force === '1' || bodyRefresh;
 
-        // 使用各平台的搜索功能，失败时回退到热榜过滤
-        const promises = sourceIds.map(async (sid) => {
-          const news = await searchNews(sid, keyword, 30);
-          return normalizeHot(news);
-        });
-
-        const results = await Promise.all(promises);
-        const allNews: NewsItem[] = [];
-        for (const arr of results) {
-          allNews.push(...arr);
-        }
-
-        allNews.sort((a, b) => ((b as any).hotLevel || 0) - ((a as any).hotLevel || 0));
-
-        const start = (page - 1) * page_size;
-        const pageData = allNews.slice(start, start + page_size);
-
-        return successResponse({
-          results: pageData,
-          total: allNews.length,
-        });
+        const cacheParams = `${keyword}|${source_id}|p${page}|n${page_size}`;
+        const result = await cachedToday(
+          'news_search',
+          cacheParams,
+          () => performSearch(keyword, source_id, page, page_size),
+          forceRefresh,
+        );
+        return successResponse(result);
       } catch (e) {
         return errorResponse('Search failed: ' + (e as Error).message);
       }

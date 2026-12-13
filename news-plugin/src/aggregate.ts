@@ -1,5 +1,6 @@
-// 聚合热搜 - 多平台热榜聚合（去重 + 归一化排序 + TTL 缓存）
+// 聚合热搜 - 多平台热榜聚合（去重 + 归一化排序 + 当天缓存）
 import { platformModules } from './newsSdk/facade';
+import { cachedToday } from './cache';
 
 const PLATFORM_CONFIG: Record<string, {
   weight: number;
@@ -30,9 +31,6 @@ const CATEGORY_NAMES: Record<string, string> = {
   audio:     '音频',
 };
 
-const CACHE_TTL_MS = 60 * 1000;
-const cache = new Map<string, { data: unknown; expireAt: number }>();
-
 interface AggregatedNews {
   id: string;
   title: string;
@@ -51,23 +49,40 @@ interface AggregatedNews {
   category: string;
 }
 
+interface AggregatedResult {
+  news: AggregatedNews[];
+  bySource: { source: string; news: any[]; error?: string }[];
+  categories: { id: string; name: string }[];
+  totalMerged: number;
+}
+
+/**
+ * 聚合热榜（当天缓存）
+ * - 同一天、相同 limit/category 的请求直接复用缓存，避免反复联网拉取 11 个平台。
+ * - forceRefresh=true 时穿透缓存强制刷新（前端"刷新"按钮）。
+ */
 export async function getAggregatedHotboard(
   limit: number,
   normalizeTitle: (title: string) => string,
   sourceNames: Record<string, string>,
   category: string = 'all',
-): Promise<{
-  news: AggregatedNews[];
-  bySource: { source: string; news: any[]; error?: string }[];
-  categories: { id: string; name: string }[];
-  totalMerged: number;
-}> {
-  const cacheKey = `agg_hotboard:${limit}:${category}`;
-  const cached = cache.get(cacheKey);
-  if (cached && cached.expireAt > Date.now()) {
-    return cached.data as any;
-  }
+  forceRefresh = false,
+): Promise<AggregatedResult> {
+  const params = `limit=${limit}&category=${category}`;
+  return cachedToday<AggregatedResult>(
+    'agg_hotboard',
+    params,
+    () => computeAggregatedHotboard(limit, normalizeTitle, sourceNames, category),
+    forceRefresh,
+  );
+}
 
+async function computeAggregatedHotboard(
+  limit: number,
+  normalizeTitle: (title: string) => string,
+  sourceNames: Record<string, string>,
+  category: string = 'all',
+): Promise<AggregatedResult> {
   const perPlatformLimit = Math.max(limit * 2, 30);
 
   const enabledPlatforms = Object.entries(PLATFORM_CONFIG)
@@ -174,15 +189,12 @@ export async function getAggregatedHotboard(
     ' category=' + category
   );
 
-  const data = {
+  return {
     news: top,
     bySource: results,
     categories,
     totalMerged: merged.length,
   };
-
-  cache.set(cacheKey, { data, expireAt: Date.now() + CACHE_TTL_MS });
-  return data;
 }
 
 function determinePrimaryCategory(categories: string[]): string {

@@ -769,6 +769,16 @@ async function loadPlaylists() {
   try {
     const data = await P.apiGet('/api/playlists');
     playlists = data.playlists || [];
+    // 自动选中目标歌单：settings 里记录的 id 若仍有效则沿用；
+    // 否则优先选推荐的 normal 歌单（remote 歌曲与 radio 歌单类型不兼容）。
+    const savedId = targetPlaylistId;
+    let target = playlists.find(function (p) { return p.id === savedId; });
+    if (!target) {
+      target = playlists.find(function (p) { return p.recommended === true && p.type === 'normal'; })
+        || playlists.find(function (p) { return p.type === 'normal'; })
+        || playlists[0];
+    }
+    if (target) targetPlaylistId = target.id;
     renderPlaylistSelect();
   } catch (e) {
     console.warn('加载歌单失败:', e);
@@ -794,7 +804,8 @@ function renderPlaylistSelect() {
   playlists.forEach(function (pl) {
     var opt = document.createElement('option');
     opt.value = pl.id;
-    opt.textContent = pl.name;
+    // radio 歌单与 remote 歌曲类型不兼容，标注以提示用户
+    opt.textContent = pl.name + (pl.type === 'radio' ? '（电台·可能不兼容）' : '');
     select.appendChild(opt);
   });
   select.value = String(targetPlaylistId);
@@ -833,6 +844,8 @@ async function importNewsToHost(newsItems) {
     created: data.created || 0,
     added: data.added || 0,
     skipped: data.skippedCount || 0,
+    addSkipped: data.addSkipped || 0,
+    playlistId: data.playlistId,
     addError,
   };
 }
@@ -996,13 +1009,13 @@ function attachNewsItemHandlers(container) {
           try {
             await loadPlaylists();
             const result = await importNewsToHost([playItem]);
-            if (result.addError) {
-              showSnack(`${result.created} 个已创建，但加入歌单失败: ${result.addError}`, 'error');
+            if (result.addError || result.added === 0) {
+              showSnack(`${result.created} 个已创建，但加入歌单失败${result.addError ? ': ' + result.addError : ''}`, 'error');
             } else {
-              showSnack(`${result.created} 个已创建，${result.added} 个已加入歌单${result.skipped > 0 ? `，${result.skipped} 个已跳过` : ''}`, 'success');
+              showSnack(`${result.created} 个已创建，${result.added} 个已加入歌单${result.addSkipped > 0 ? `，${result.addSkipped} 首不兼容被跳过` : ''}`, 'success');
+              btn.textContent = '✓ 已加入歌单';
+              btn.classList.add('added');
             }
-            btn.textContent = '✓ 已加入歌单';
-            btn.classList.add('added');
           } catch (e) {
             showSnack('加入失败: ' + (e && e.message ? e.message : String(e)), 'error');
             btn.textContent = original;
@@ -1168,11 +1181,19 @@ async function loadNewsPanel() {
   const sourcesResp = await api('/sources');
   const sources = sourcesResp.data || [];
   const sourceSelect = document.getElementById('newsSource');
-  
+  const categorySelect = document.getElementById('newsCategory');
+
+  // 事件只绑定一次（用 onchange 覆盖而非 addEventListener 累加，避免每次进 tab 重复触发）
+  sourceSelect.onchange = async () => {
+    await loadCategories(sourceSelect.value);
+    await loadNewsList(); // 切换源自动加载
+  };
+  categorySelect.onchange = () => loadNewsList(); // 切换分类自动加载
+
   // 按类型分组：音频源和文字源
   const audioSources = sources.filter(s => s.supportAudio);
   const textSources = sources.filter(s => !s.supportAudio);
-  
+
   let html = '';
   if (audioSources.length > 0) {
     html += '<optgroup label="🎧 音频源">';
@@ -1184,14 +1205,17 @@ async function loadNewsPanel() {
     html += textSources.map(s => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('');
     html += '</optgroup>';
   }
+
+  // 重建下拉框时尽量保留用户上次选择的源
+  const prevSource = sourceSelect.value;
   sourceSelect.innerHTML = html;
-  
+
   if (sources.length > 0) {
-    sourceSelect.value = sources[0].id;
-    await loadCategories(sources[0].id);
+    const chosen = sources.find(s => s.id === prevSource) ? prevSource : sources[0].id;
+    sourceSelect.value = chosen;
+    await loadCategories(chosen);
+    await loadNewsList(); // 进入新闻 tab 自动加载
   }
-  
-  sourceSelect.addEventListener('change', () => loadCategories(sourceSelect.value));
 }
 
 async function loadCategories(sourceId) {
@@ -1205,13 +1229,17 @@ async function loadCategories(sourceId) {
   select.innerHTML = cats.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
 }
 
-document.getElementById('loadNewsBtn').addEventListener('click', async () => {
+// 加载新闻列表（供 tab 进入 / 切换源 / 切换分类 / 手动刷新共用）
+async function loadNewsList(forceRefresh = false) {
   const sourceId = document.getElementById('newsSource').value;
   const category = document.getElementById('newsCategory').value;
   const container = document.getElementById('newsList');
+  if (!container) return;
   container.innerHTML = '<div class="empty">加载中...</div>';
-  
-  const result = await api(`/news/list?source_id=${sourceId}&category=${encodeURIComponent(category)}&page=1&limit=20`);
+
+  let url = `/news/list?source_id=${sourceId}&category=${encodeURIComponent(category)}&page=1&limit=20`;
+  if (forceRefresh) url += '&refresh=1'; // 手动点击"加载"时穿透当天缓存强制刷新
+  const result = await api(url);
   if (result.code !== 0) {
     container.innerHTML = `<div class="empty">${result.msg || '加载失败'}</div>`;
     return;
@@ -1223,7 +1251,10 @@ document.getElementById('loadNewsBtn').addEventListener('click', async () => {
   }
   container.innerHTML = news.map((item, i) => renderNewsItem(item, i)).join('');
   attachNewsItemHandlers(container);
-});
+}
+
+// 手动"加载"按钮：强制刷新以拉取最新数据
+document.getElementById('loadNewsBtn').addEventListener('click', () => loadNewsList(true));
 
 // 搜索
 document.getElementById('searchBtn').addEventListener('click', async () => {
@@ -1372,9 +1403,13 @@ function attachPlaylistHandlers(container, list) {
           try {
             await loadPlaylists();
             const result = await importNewsToHost([item]);
-            showSnack(`${result.created} 个已创建，${result.added} 个已加入歌单${result.skipped > 0 ? `，${result.skipped} 个已跳过` : ''}`, 'success');
-            btn.textContent = '✓ 已加入歌单';
-            btn.classList.add('added');
+            if (result.addError || result.added === 0) {
+              showSnack(`${result.created} 个已创建，但加入歌单失败${result.addError ? ': ' + result.addError : ''}`, 'error');
+            } else {
+              showSnack(`${result.created} 个已创建，${result.added} 个已加入歌单${result.addSkipped > 0 ? `，${result.addSkipped} 首类型不兼容被跳过` : ''}`, 'success');
+              btn.textContent = '✓ 已加入歌单';
+              btn.classList.add('added');
+            }
           } catch (e) {
             showSnack('加入失败: ' + (e && e.message ? e.message : String(e)), 'error');
             btn.textContent = original;
