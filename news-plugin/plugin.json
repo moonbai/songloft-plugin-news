@@ -1,6 +1,6 @@
 {
   "name": "新闻资讯",
-  "version": "1.3.31",
+  "version": "1.3.32",
   "entryPath": "news",
   "main": "main.jsc",
   "minHostVersion": "1.0.0",
@@ -19,7 +19,7 @@
   "author": "Mars",
   "homepage": "https://github.com/moonbai/songloft-plugin-news",
   "updateUrl": "https://github.com/moonbai/songloft-plugin-news/raw/main/news-plugin/plugin.json",
-  "download_url": "https://github.com/moonbai/songloft-plugin-news/releases/download/v1.3.31/news.jsplugin.zip",
-  "entryHash": "429f5d205932d87919934b011977d73ba523559b0c9464d175024d19e582c2a3",
-  "zipHash": "844faaad8dcc03a397ac5dd0f6f8d5a486f0c7b160ae912eb4354c9800228b82"
+  "download_url": "https://github.com/moonbai/songloft-plugin-news/releases/download/v1.3.32/news.jsplugin.zip",
+  "entryHash": "23aef91bf8e73cdf37fd62e7b5bf99ccb3e8cbb88d215272acfb757df97f5038",
+  "zipHash": "89a608de1d35a20f470386edcc1626a68515ab574aa095cd26760760731293c4"
 }
