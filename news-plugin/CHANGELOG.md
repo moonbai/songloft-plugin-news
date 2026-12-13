@@ -1,5 +1,12 @@
 # 更新日志
 
+## v1.3.35 (2026-12-13)
+
+### 热榜界面适配 + 搜索超时 + IT之家乱码修复
+- **热榜/列表溢出屏幕**：修复 Grid `minmax(300px,1fr)` 在窄 WebView 撑破容器的问题，改用 `minmax(min(300px,100%),1fr)`；卡片加 `min-width:0; overflow:hidden`；`.news-meta` 允许换行、长标题/摘要 `overflow-wrap:anywhere` 断词；body 加 `overflow-x:hidden` 兜底。手机端同步加固单列布局与触控目标。
+- **搜索 "Failed to fetch"**：根因是搜索聚合 11 平台耗时常超前端默认 20s 超时，abort 后 fetch 抛错。搜索请求单独放宽到 60s，并将超时错误改为友好提示。
+- **IT之家新闻乱码**：其 RSS description 是双重 HTML 实体编码 + 内联 `data-vmark` 标记的 HTML，旧解析只去真标签、不解码实体，残留 `&lt;p...&gt;` 被前端转义成字面乱码。解析层新增实体解码 + HTML 清洗（去标签/属性片段/截断 img），标题、摘要、正文统一处理。
+
 ## v1.3.34 (2026-12-13)
 
 ### 修复 TTS "not a function" 错误

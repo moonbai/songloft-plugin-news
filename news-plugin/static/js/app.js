@@ -1269,13 +1269,20 @@ document.getElementById('searchBtn').addEventListener('click', async () => {
   const container = document.getElementById('searchResults');
   container.innerHTML = '<div class="empty">搜索中...</div>';
   
+  // 搜索聚合 11 个平台，单平台 10~15s，整体可能超过默认 20s 超时，
+  // 超时后 AbortController 会让 fetch 抛 "Failed to fetch"。这里单独放宽到 60s。
   const result = await api('/news/search', {
     method: 'POST',
+    timeout: 60000,
     body: JSON.stringify({ keyword, source_id: sourceId, page: 1, page_size: 30 }),
   });
   
   if (result.code !== 0) {
-    container.innerHTML = `<div class="empty">${result.msg || '搜索失败'}</div>`;
+    const msg = result.msg || '搜索失败';
+    const friendly = /fetch|abort|timeout|network/i.test(msg)
+      ? '搜索超时，请稍后重试（当天已搜过的内容会命中缓存，秒级返回）'
+      : msg;
+    container.innerHTML = `<div class="empty">${friendly}</div>`;
     return;
   }
   const news = result.data?.results || [];

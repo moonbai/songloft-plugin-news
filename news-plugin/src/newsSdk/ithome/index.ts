@@ -2,16 +2,57 @@ import httpFetch from '../request';
 import type { NewsItem, CategoryItem } from '../../types';
 import type { NewsListResult, NewsDetailResult, NewsSearchResult, PlatformModule } from '../types';
 
+/**
+ * 解码常见 HTML 实体（含十进制/十六进制数字实体）。
+ * IT之家 RSS 的 description 常是"双重实体编码 + 内联 vmark 标记"的 HTML，
+ * 必须先解码再剥标签，否则 &lt;p...&gt; 会被前端 escapeHtml 显示成字面乱码。
+ * &amp; 放在最后解码，避免 &amp;lt; 被错误地二次解码。
+ */
+function decodeEntities(text: string): string {
+  const codePoint = (n: number): string => {
+    try {
+      return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+    } catch {
+      return '';
+    }
+  };
+  return String(text || '')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => codePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_m, dec) => codePoint(parseInt(dec, 10)))
+    .replace(/&amp;/gi, '&');
+}
+
+/**
+ * 将 IT之家的 HTML 片段清洗为纯文本：
+ * 双重解码实体 → 去 HTML 标签 → 去残留的内联属性片段(如 data-vmark="..") → 折叠空白。
+ */
+function cleanHtmlText(text: string): string {
+  let s = decodeEntities(String(text || ''));
+  s = decodeEntities(s); // 处理双重编码
+  s = s.replace(/<\/?[a-zA-Z][^>]*>/g, ' '); // 成对/不成对标签
+  s = s.replace(/<[^>]*>/g, ' ');             // 残缺标签
+  s = s.replace(/\b[a-zA-Z-]+="[^"]*"/g, ' '); // 残留双引号属性片段
+  s = s.replace(/\b[a-zA-Z-]+='[^']*'/g, ' '); // 残留单引号属性片段
+  s = s.replace(/\bimg\s+src\s*=\s*"?[^\s"'>]*/gi, ' '); // 截断的 <img src="... 残留
+  s = s.replace(/[<>]/g, ' ');               // 截断标签残留的尖括号
+  return s.replace(/\s+/g, ' ').trim();
+}
+
 function normalizeItem(item: any): NewsItem {
   return {
     id: String(item.id || item.guid || ''),
-    title: String(item.title || ''),
+    title: cleanHtmlText(item.title || ''),
     url: String(item.url || item.link || ''),
     source: 'ithome',
     sourceName: 'IT之家',
-    author: String(item.author || item.source || ''),
+    author: cleanHtmlText(item.author || item.source || ''),
     publishTime: Number(item.pubDate || item.publishTime || Date.now()),
-    summary: String(item.description || item.summary || '').replace(/<[^>]+>/g, ''),
+    summary: cleanHtmlText(item.description || item.summary || ''),
     cover: String(item.cover || item.image || ''),
     hot: Number(item.hot || item.views || 0),
   };
@@ -39,19 +80,21 @@ function parseRss(xml: string): any[] {
     
     let cover = '';
     if (descMatch) {
-      const imgMatch = descMatch[1].match(/<img[^>]+src="([^"]+)"/);
-      if (imgMatch) cover = imgMatch[1];
+      // 先解码实体，图片 src 常是 &lt;img src="..."&gt; 形式
+      const decodedDesc = decodeEntities(descMatch[1]);
+      const imgMatch = decodedDesc.match(/<img[^>]+src="([^"]+)"/);
+      if (imgMatch) cover = decodeEntities(imgMatch[1]);
     }
     
     const id = guidMatch ? guidMatch[1].trim() : (linkMatch ? linkMatch[1].trim() : '');
     
     items.push({
       id,
-      title: titleMatch ? titleMatch[1].trim() : '',
-      link: linkMatch ? linkMatch[1].trim() : '',
-      description: descMatch ? descMatch[1].replace(/<[^>]+>/g, '').trim() : '',
+      title: titleMatch ? cleanHtmlText(titleMatch[1]) : '',
+      link: linkMatch ? decodeEntities(linkMatch[1]).trim() : '',
+      description: descMatch ? cleanHtmlText(descMatch[1]) : '',
       pubDate: pubTime,
-      author: authorMatch ? authorMatch[1].trim() : '',
+      author: authorMatch ? cleanHtmlText(authorMatch[1]) : '',
       cover,
     });
   }
@@ -109,11 +152,11 @@ const newsDetail = {
       const raw = resp.raw || String(resp.body || '');
       const titleMatch = raw.match(/<h1[^>]*>([\s\S]*?)<\/h1>/);
       const contentMatch = raw.match(/<div[^>]*class="[^"]*post-content[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
-      const content = contentMatch ? contentMatch[1].replace(/<[^>]+>/g, '').trim() : '';
+      const content = contentMatch ? cleanHtmlText(contentMatch[1]) : '';
       return {
         news: {
           id,
-          title: titleMatch ? titleMatch[1].replace(/<[^>]+>/g, '').trim() : '',
+          title: titleMatch ? cleanHtmlText(titleMatch[1]) : '',
           url,
           source: 'ithome',
           sourceName: 'IT之家',
