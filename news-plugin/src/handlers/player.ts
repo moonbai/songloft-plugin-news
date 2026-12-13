@@ -96,6 +96,24 @@ function newsToSongInput(news: NewsItem): SongInput | null {
   };
 }
 
+/**
+ * 组装 TTS 配置：显式查询参数 > 持久化配置。
+ * 模块级函数（非对象方法）：SDK router 以普通函数方式调用 handler（handler(req, params)），
+ * 不绑定 this，因此不能依赖 this.xxx，否则会报 "this.xxx is not a function"。
+ */
+async function resolveTtsConfig(query: Record<string, string>): Promise<EdgeTtsConfig> {
+  const persisted = await getTtsConfig();
+  const queryForceBaidu = query.forceBaidu === '1' || query.forceBaidu === 'true';
+  const edgeAllowed = query.useEdge !== '0' && persisted.useEdgeTts !== false;
+  return {
+    voice: String(query.voice || persisted.voice || 'zh-CN-XiaoxiaoNeural'),
+    rate: query.rate ? Number(query.rate) : (persisted.rate ?? 1.0),
+    pitch: query.pitch ? Number(query.pitch) : (persisted.pitch ?? 1.0),
+    volume: query.volume ? Number(query.volume) : (persisted.volume ?? 1.0),
+    forceBaidu: queryForceBaidu || !edgeAllowed,
+  };
+}
+
 export function createPlayerHandlers() {
   return {
     /**
@@ -470,23 +488,6 @@ export function createPlayerHandlers() {
     },
 
     /**
-     * 组装 TTS 配置：显式查询参数 > 持久化配置。
-     * 供 ttsStream / ttsPrepare 共用，保证 URL 与 base64 两种模式音色一致。
-     */
-    async _ttsConfig(query: Record<string, string>): Promise<EdgeTtsConfig> {
-      const persisted = await getTtsConfig();
-      const queryForceBaidu = query.forceBaidu === '1' || query.forceBaidu === 'true';
-      const edgeAllowed = query.useEdge !== '0' && persisted.useEdgeTts !== false;
-      return {
-        voice: String(query.voice || persisted.voice || 'zh-CN-XiaoxiaoNeural'),
-        rate: query.rate ? Number(query.rate) : (persisted.rate ?? 1.0),
-        pitch: query.pitch ? Number(query.pitch) : (persisted.pitch ?? 1.0),
-        volume: query.volume ? Number(query.volume) : (persisted.volume ?? 1.0),
-        forceBaidu: queryForceBaidu || !edgeAllowed,
-      };
-    },
-
-    /**
      * 预生成 TTS 音频并返回可直接播放的 URL（落盘 + getFileUrl）。
      * 供宿主原生播放器 / 蓝牙音箱 / DLNA 投屏使用：拿到的是真实 audio/mpeg 文件 URL，
      * 支持 Range 请求与系统音频输出，而非需要前端解码的 base64 文本。
@@ -501,7 +502,7 @@ export function createPlayerHandlers() {
         if (!text) return badRequestResponse('text is required');
         if (text.length > 5000) return badRequestResponse('text too long (max 5000 chars)');
 
-        const config = await this._ttsConfig(parsed as Record<string, string>);
+        const config = await resolveTtsConfig(parsed as Record<string, string>);
         const { id, url } = await ensureTtsAudioUrl(text, config);
         return successResponse({ id, url, format: 'audio/mpeg' });
       } catch (e) {
@@ -538,7 +539,7 @@ export function createPlayerHandlers() {
           };
         }
 
-        const config = await this._ttsConfig(query);
+        const config = await resolveTtsConfig(query);
         songloft.log.info('ttsStream: generating audio for text length=' + text.length);
 
         // 默认 URL 模式：落盘后用 302 跳转到真实音频文件 URL（音箱/原生播放器友好）

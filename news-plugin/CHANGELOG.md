@@ -1,5 +1,11 @@
 # 更新日志
 
+## v1.3.34 (2026-12-13)
+
+### 修复 TTS "not a function" 错误
+- **根因**：SDK 的 router 以普通函数方式调用 handler（`handler(req, params)`），不绑定 `this`。而 `ttsStream` / `ttsPrepare` 里用了 `this._ttsConfig(...)`，运行时 `this` 为 undefined，导致 `TTS generation failed: this._ttsConfig is not a function`。
+- **修复**：将 `_ttsConfig` 提取为模块级函数 `resolveTtsConfig`，两处调用改为直接调用，彻底移除 handler 中的 `this` 依赖。
+
 ## v1.3.33 (2026-12-13)
 
 ### 当天缓存 + 添加歌单修复 + 新闻自动加载
