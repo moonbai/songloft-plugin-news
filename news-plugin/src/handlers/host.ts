@@ -18,12 +18,14 @@ import {
 } from '@songloft/plugin-sdk';
 import type { SearchResultItem } from '@songloft/plugin-sdk';
 import { platformModules } from '../newsSdk/facade';
+import { buildReadableText, estimateDuration } from '../player';
 import type { NewsItem } from '../types';
 
 // 只在这些源里搜可播放内容（全部为文字源，通过 Edge TTS 朗读）
 const PLAYABLE_SOURCES = ['weibo', 'zhihu', 'baidu', '36kr', 'ithome', 'huxiu', 'sspai', 'juejin', 'toutiao', 'pengpai', 'wangyi'];
 
 interface NewsSourceData {
+  [key: string]: unknown;
   source: string;
   newsId: string;
   audioUrl?: string;
@@ -55,17 +57,8 @@ async function loadPlayableNews(sourceId: string, limit: number): Promise<NewsIt
 
 function newsToSearchResult(n: NewsItem): SearchResultItem {
   const isTts = !n.audioUrl;
-  // 清洗 TTS 文本
-  const rawText = n.title + '。' + (n.summary || '');
-  const ttsText = rawText
-    .replace(/<[^>]+>/g, '')
-    .replace(/&[a-z]+;/gi, ' ')
-    .replace(/https?:\/\/[^\s<]+/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 500);
-  // 估算时长：中文约240字/分钟
-  const estimatedDuration = isTts ? Math.max(10, Math.ceil(ttsText.length / 240 * 60)) : (n.audioDuration || 0);
+  const ttsText = buildReadableText(n, n.content);
+  const estimatedDuration = isTts ? estimateDuration(ttsText, 1.0) : (n.audioDuration || 0);
 
   return {
     title: n.title,
@@ -128,7 +121,7 @@ export const hostSearchHandler = createSearchHandler({
  */
 export const hostMusicUrlHandler = createMusicUrlHandler({
   async resolveUrl(sourceData: Record<string, unknown>) {
-    const sd = sourceData as NewsSourceData;
+    const sd = sourceData as unknown as NewsSourceData;
     if (!sd) {
       throw new Error('missing source_data');
     }
@@ -139,7 +132,7 @@ export const hostMusicUrlHandler = createMusicUrlHandler({
     }
 
     // TTS 新闻：返回插件内的 TTS 音频流 URL
-    // 宿主会通过这个 URL 获取音频流，插件实时用 Edge TTS 生成
+    // 宿主会通过这个 URL 获取音频流，插件实时用在线 TTS 生成（Edge 优先，百度兜底）
     if (sd.isTts && sd.ttsText) {
       const ttsParam = encodeURIComponent(sd.ttsText);
       const titleParam = encodeURIComponent(sd.title || '');
@@ -165,24 +158,26 @@ export const hostMusicUrlHandler = createMusicUrlHandler({
         );
         if (match) {
           const isTts = !match.audioUrl;
-          const ttsText = (match.title + '。' + (match.summary || ''))
-            .replace(/<[^>]+>/g, '')
-            .replace(/&[a-z]+;/gi, ' ')
-            .replace(/https?:\/\/[^\s<]+/gi, '')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 500);
+          const ttsText = buildReadableText(match, match.content);
+          const duration = isTts ? estimateDuration(ttsText, 1.0) : (match.audioDuration || 0);
           return {
+            title: match.title,
+            artist: match.sourceName || match.author || match.source,
+            album: '新闻资讯',
+            duration,
+            cover_url: match.cover,
             source_data: {
               source: match.source,
               newsId: match.id,
               audioUrl: match.audioUrl,
               title: match.title,
+              artist: match.sourceName || match.author || match.source,
+              coverUrl: match.cover,
+              duration,
+              sourceUrl: match.url,
               isTts,
               ttsText,
             } as NewsSourceData,
-            title: match.title,
-            artist: match.sourceName,
           };
         }
       }
